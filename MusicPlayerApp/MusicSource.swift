@@ -1,43 +1,54 @@
 import Foundation
 import Combine
 
-// The Strategy Protocol
+// The Unified Interface (Strategy Protocol)
 protocol MusicSource {
     func fetchSongs() -> AnyPublisher<[Song], Error>
 }
 
-// Concrete Strategy 1: Local Files (Mock)
-struct LocalMusicSource: MusicSource {
+// A real network implementation of the MusicSource protocol
+struct TheAudioDBMusicSource: MusicSource {
+    
+    let artistName: String
+    
     func fetchSongs() -> AnyPublisher<[Song], Error> {
-        let localSongs: [Song] = [
-            .init(id: UUID(), title: "Sunrise Melodies", artist: "Local Artist", duration: 185, sourceURL: URL(fileURLWithPath: "track1.mp3")),
-            .init(id: UUID(), title: "City Night Lights", artist: "Local Artist", duration: 210, sourceURL: URL(fileURLWithPath: "track2.mp3")),
-            .init(id: UUID(), title: "Ocean Breeze", artist: "Local Artist", duration: 245, sourceURL: URL(fileURLWithPath: "track3.mp3"))
-        ]
+        // 1. Create the URL for the API endpoint
+        let formattedArtistName = artistName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let url = URL(string: "https://www.theaudiodb.com/api/v1/json/2/track-top10.php?s=\(formattedArtistName)") else {
+            return Fail(error: URLError(.badURL)).eraseToAnyPublisher()
+        }
         
-        return Future<[Song], Error> { promise in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                promise(.success(localSongs))
+        // 2. Create the data task publisher
+        return URLSession.shared.dataTaskPublisher(for: url)
+            // 3. Get the data from the result
+            .map(\.data)
+            // 4. Decode the JSON into our Codable structs
+            .decode(type: TopTracksResponse.self, decoder: JSONDecoder())
+            // 5. Map the array of AudioDBTrack objects to our app's [Song] model
+            .map { response in
+                // Safely handle the optional track array. If it's nil, use an empty one.
+                let tracks = response.track ?? []
+                
+                return tracks.map { apiTrack -> Song in
+                    // Convert duration from milliseconds string to seconds double
+                    let durationInSeconds = (Double(apiTrack.intDuration) ?? 0) / 1000
+                    
+                    // The API doesn't provide streamable audio URLs,
+                    // so we use a placeholder for actual playback.
+                    let placeholderStreamURL = URL(string: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3")!
+                    
+                    return Song(
+                        id: UUID(),
+                        title: apiTrack.strTrack,
+                        artist: apiTrack.strArtist,
+                        duration: durationInSeconds,
+                        sourceURL: placeholderStreamURL
+                    )
+                }
             }
-        }.eraseToAnyPublisher()
-    }
-}
-
-// Concrete Strategy 2: Spotify (Mock)
-struct SpotifyMusicSource: MusicSource {
-    func fetchSongs() -> AnyPublisher<[Song], Error> {
-        let spotifySongs: [Song] = [
-            .init(id: UUID(), title: "Starlight Echo", artist: "StreamKing", duration: 202, sourceURL: URL(string: "https://example.com/stream1.mp3")!),
-            .init(id: UUID(), title: "Digital Dreams", artist: "StreamKing", duration: 180, sourceURL: URL(string: "https://example.com/stream2.mp3")!),
-            .init(id: UUID(), title: "Future Funk", artist: "StreamKing", duration: 220, sourceURL: URL(string: "https://example.com/stream3.mp3")!)
-        ]
-        
-        return Future<[Song], Error> { promise in
-            print("Fetching songs from Mock Spotify API...")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                print("... Mock Spotify songs fetched.")
-                promise(.success(spotifySongs))
-            }
-        }.eraseToAnyPublisher()
+            // 6. Move the work to the main thread before it's delivered to the UI
+            .receive(on: DispatchQueue.main)
+            // 7. Erase the type to AnyPublisher to match the protocol
+            .eraseToAnyPublisher()
     }
 }

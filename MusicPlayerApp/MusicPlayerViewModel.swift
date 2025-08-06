@@ -17,27 +17,25 @@ class MusicPlayerViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     
     init() {
-        loadSongs()
+        loadSongs(forArtist: "Daft Punk")
         setupSubscriptions()
     }
     
-    private func loadSongs() {
+    private func loadSongs(forArtist artist: String) {
         isLoading = true
-        let localSource = LocalMusicSource()
-        let spotifySource = SpotifyMusicSource()
+        // Use our new network-based music source
+        let musicSource = TheAudioDBMusicSource(artistName: artist)
         
-        Publishers.Merge(localSource.fetchSongs(), spotifySource.fetchSongs())
-            .collect()
-            .map { $0.flatMap { $0 } }
-            .receive(on: DispatchQueue.main)
+        musicSource.fetchSongs()
             .sink(receiveCompletion: { [weak self] completion in
+                self?.isLoading = false
                 if case .failure(let error) = completion {
                     print("Error loading songs: \(error)")
+                    self?.currentSongArtist = "Failed to load songs."
                 }
-                self?.isLoading = false
-            }, receiveValue: { [weak self] allSongs in
-                self?.playlist = allSongs
-                self?.playerService.loadQueue(songs: allSongs)
+            }, receiveValue: { [weak self] fetchedSongs in
+                self?.playlist = fetchedSongs
+                self?.playerService.loadQueue(songs: fetchedSongs)
             })
             .store(in: &cancellables)
     }
@@ -57,7 +55,6 @@ class MusicPlayerViewModel: ObservableObject {
             .assign(to: \.isPlaying, on: self)
             .store(in: &cancellables)
             
-        // Correctly subscribe to the service's @Published properties using '$'
         playerService.$currentTime
             .combineLatest(playerService.$currentSongDuration)
             .receive(on: DispatchQueue.main)
